@@ -1,0 +1,86 @@
+version: "3.9"
+
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password
+
+    command: server /data --console-address ":9001"
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    networks:
+      - iceberg-net
+
+  minio-init:
+    image: minio/mc:latest
+
+    depends_on:
+      minio:
+        condition: service_healthy
+
+    networks:
+      - iceberg-net
+
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set myminio http://minio:9000 admin password;
+      mc mb --ignore-existing myminio/warehouse;
+      exit 0;
+      "
+
+  iceberg-rest:
+    image: tabulario/iceberg-rest:1.6.0
+    container_name: iceberg-rest
+
+    ports:
+      - "8181:8181"
+
+    environment:
+      # Iceberg catalog
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+
+      # S3 / MinIO
+      CATALOG_S3_ENDPOINT: http://minio:9000
+
+      # VERY IMPORTANT
+      # MUST use double underscore
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+
+      # Credentials
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+
+      # Explicit catalog credentials
+      CATALOG_S3_ACCESS_KEY_ID: admin
+      CATALOG_S3_SECRET_ACCESS_KEY: password
+
+    depends_on:
+      minio:
+        condition: service_healthy
+
+      minio-init:
+        condition: service_completed_successfully
+
+    restart: unless-stopped
+
+    networks:
+      - iceberg-net
+
+networks:
+  iceberg-net:
+    driver: bridge
